@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>金門公車即時地圖</title>
+<meta name="description" content="金門縣公車即時 GPS 位置、路線與到站預估，資料來源交通部 TDX。">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon.svg">
+<meta name="theme-color" content="#7d3c0a">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif; color: #1c2833; }
+  header { background: #7d3c0a; color: #fff; padding: 10px 16px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; font-size: 13px; opacity: .9; }
+  #layout { display: flex; height: calc(100vh - 74px); }
+  #map { flex: 1; min-height: 320px; }
+  #side { width: 360px; max-width: 100%; overflow-y: auto; padding: 12px; background: #f4f6f7; }
+  .stats { display: flex; gap: 8px; margin-bottom: 10px; }
+  .stat { flex: 1; background: #fff; border-radius: 8px; padding: 8px; text-align: center; }
+  .stat b { display: block; font-size: 20px; }
+  .stat span { font-size: 12px; color: #5d6d7e; }
+  #search { width: 100%; padding: 8px; border: 1px solid #aeb6bf; border-radius: 8px; margin-bottom: 10px; }
+  .bus { background: #fff; border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; cursor: pointer; }
+  .bus:hover { outline: 2px solid #f0b27a; }
+  .bus .top { display: flex; justify-content: space-between; font-weight: 700; }
+  .bus .meta { font-size: 13px; color: #424949; margin-top: 2px; }
+  .tag { font-size: 12px; border-radius: 4px; padding: 1px 6px; color: #fff; }
+  .moving { background: #148f77; } .stopped { background: #b7950b; }
+  #notice { font-size: 12px; color: #5d6d7e; margin: 10px 0; line-height: 1.6; }
+  #error { display: none; background: #fdedec; color: #922b21; border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; font-size: 13px; }
+  .bus-icon { font-size: 24px; line-height: 1; text-shadow: 0 0 3px #fff; }
+  @media (max-width: 760px) {
+    #layout { flex-direction: column; height: auto; }
+    #map { height: 46vh; flex: none; }
+    #side { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>金門公車即時地圖</h1>
+  <p id="subtitle">載入中…</p>
+</header>
+<div id="layout">
+  <div id="map"></div>
+  <aside id="side">
+    <div id="error"></div>
+    <div class="stats">
+      <div class="stat"><b id="stat-live">–</b><span>即時車輛</span></div>
+      <div class="stat"><b id="stat-routes">–</b><span>路線</span></div>
+      <div class="stat"><b id="stat-stops">–</b><span>站牌</span></div>
+    </div>
+    <input id="search" type="search" placeholder="搜尋路線、車牌或站名，如 紅1、EAL">
+    <div id="list"></div>
+    <p id="notice">位置為 TDX 即時 GPS 回報，僅顯示 10 分鐘內有回報的車輛；無回報或舊回報車輛不在地圖上。每 60 秒自動更新，資料來源交通部 TDX。</p>
+  </aside>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const ENDPOINT = "https://tdx-mcp-proxy.nqucsie01-59e.workers.dev/kinmen/buses";
+const map = L.map("map").setView([24.44, 118.36], 12);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  maxZoom: 18
+}).addTo(map);
+const busLayer = L.layerGroup().addTo(map);
+let data = null, query = "";
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+const ageMin = (b) => b.gpsTime ? (Date.now() - Date.parse(b.gpsTime)) / 60000 : Infinity;
+const freshBuses = () => (data?.buses ?? []).filter((b) => ageMin(b) <= 10);
+
+function nextStopEta(plate) {
+  const mine = (data?.etas ?? []).filter((e) => e.plateNumb === plate)
+    .sort((a, b) => a.estimateSeconds - b.estimateSeconds);
+  return mine[0] ?? null;
+}
+
+function busPopup(b) {
+  const eta = nextStopEta(b.plateNumb);
+  return `<b>${esc(b.routeName)}</b>・${esc(b.plateNumb)}<br>` +
+    `${b.direction === 1 ? "返程" : "去程"}・速度 ${b.speedKph ?? "—"} km/h・航向 ${b.azimuth ?? "—"}°<br>` +
+    `GPS ${ageMin(b).toFixed(1)} 分鐘前` +
+    (eta ? `<br>下一站 ${esc(eta.stopName)} 約 ${Math.max(1, Math.round(eta.estimateSeconds / 60))} 分鐘` : "");
+}
+
+function render() {
+  if (!data) return;
+  const live = freshBuses();
+  document.getElementById("stat-live").textContent = live.length;
+  document.getElementById("stat-routes").textContent = data.routes.length;
+  document.getElementById("stat-stops").textContent = data.stops.length;
+  document.getElementById("subtitle").textContent =
+    `資料時間 ${new Date(data.fetchedAt).toLocaleTimeString("zh-TW", { hour12: false })}・來源 TDX・回報共 ${data.buses.length} 台，10 分鐘內 ${live.length} 台`;
+
+  busLayer.clearLayers();
+  for (const b of live) {
+    const icon = L.divIcon({
+      className: "",
+      html: `<div class="bus-icon" style="transform: rotate(${(b.azimuth ?? 0)}deg)">🚌</div>`,
+      iconSize: [24, 24], iconAnchor: [12, 12]
+    });
+    L.marker([b.lat, b.lon], { icon }).addTo(busLayer).bindPopup(busPopup(b));
+  }
+
+  const shown = live
+    .filter((b) => !query || `${b.routeName} ${b.plateNumb}`.toUpperCase().includes(query))
+    .sort((a, b) => (b.speedKph ?? 0) - (a.speedKph ?? 0));
+  document.getElementById("list").innerHTML = shown.length ? shown.map((b) => {
+    const eta = nextStopEta(b.plateNumb);
+    return `<div class="bus" data-plate="${esc(b.plateNumb)}">
+      <div class="top"><span>${esc(b.routeName)}</span>
+      <span class="tag ${(b.speedKph ?? 0) > 0 ? "moving" : "stopped"}">${(b.speedKph ?? 0) > 0 ? "行駛中" : "停等"}</span></div>
+      <div class="meta">${esc(b.plateNumb)}・${b.direction === 1 ? "返程" : "去程"}・${b.speedKph ?? "—"} km/h・GPS ${ageMin(b).toFixed(1)} 分鐘前</div>
+      ${eta ? `<div class="meta">下一站 ${esc(eta.stopName)} 約 ${Math.max(1, Math.round(eta.estimateSeconds / 60))} 分鐘</div>` : ""}
+    </div>`;
+  }).join("") : `<p>目前沒有 10 分鐘內回報的車輛${query ? "符合搜尋" : ""}。</p>`;
+  document.querySelectorAll(".bus").forEach((el) => el.addEventListener("click", () => {
+    const b = live.find((x) => x.plateNumb === el.dataset.plate);
+    if (b) map.setView([b.lat, b.lon], 15);
+  }));
+}
+
+async function load() {
+  try {
+    const res = await fetch(ENDPOINT);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    data = await res.json();
+    document.getElementById("error").style.display = "none";
+    render();
+  } catch (err) {
+    const box = document.getElementById("error");
+    box.style.display = "block";
+    box.textContent = `資料抓取失敗（${err.message}），${data ? "顯示上次成功資料。" : "請稍後重新整理。"}`;
+  }
+}
+document.getElementById("search").addEventListener("input", (e) => { query = e.target.value.trim().toUpperCase(); render(); });
+load();
+setInterval(load, 60000);
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>

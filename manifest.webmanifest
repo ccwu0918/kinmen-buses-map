@@ -1,0 +1,19 @@
+{
+  "name": "金門公車即時地圖",
+  "short_name": "金門公車",
+  "description": "金門縣公車即時 GPS 位置、路線與到站預估，資料來源交通部 TDX。",
+  "lang": "zh-Hant",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#7d3c0a",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
